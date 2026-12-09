@@ -233,6 +233,13 @@ jobs:
           # 本地调试可经 interactive_config 的 rendezvous.endpoint 显式给出。
           PYCFG="${GHA_PYBIN:-python3}"
           export GHA_RENDEZVOUS_ENDPOINT="$($PYCFG -c 'import json,os; cfg=json.loads(os.environ.get("IN_INTERACTIVE_CONFIG") or "{}"); print(cfg.get("rendezvous", {}).get("endpoint", ""))' 2>/dev/null || true)"
+          # relay 模式：非空即由 Host 起中继（RelayServer + Host 本机 cloudflared），Runner
+          # 侧跳过 cloudflared —— runner 连不上 argo 边缘，自起 Quick Tunnel 永远 530。
+          # 没有该配置时导出空串，保持原 Quick/Named 路径不变。
+          export GHA_RELAY_ENDPOINT="$($PYCFG -c 'import json,os; cfg=json.loads(os.environ.get("IN_INTERACTIVE_CONFIG") or "{}"); print((cfg.get("relay") or {}).get("endpoint", ""))' 2>/dev/null || true)"
+          # relay_token 由 Host 预先生成（Host 先按它起好 RelayServer 才敢暴露 endpoint），
+          # 随 interactive_config 下发；为空时 Supervisor 自行生成（旧编排兼容）。
+          export GHA_RELAY_TOKEN="$($PYCFG -c 'import json,os; cfg=json.loads(os.environ.get("IN_INTERACTIVE_CONFIG") or "{}"); print((cfg.get("relay") or {}).get("token", ""))' 2>/dev/null || true)"
           if [ -f "$GHA_TASK_DIR/_gha/credinject.py" ]; then
             "$PYCFG" "$GHA_TASK_DIR/_gha/credinject.py" --mask-only
             # 预检（verify.sh）直接读 env 判断凭证是否“已注入”，而注入发生在 Run task
@@ -248,16 +255,18 @@ jobs:
             fi
             if turn_off_echo; then set -x; fi
           fi
-          # 入口发布通道二选一：旧路径走 Secret 注入的私有 Registry；默认路径走 GitHub
-          # 原生 Check Run（只需平台自带的 GITHUB_TOKEN + 任务包里的 Host 公钥，无仓库 Secret）。
-          # 三键是否齐全由下面的预检逐项 fail-closed，这里只兜“两样都没配”的提示。
+          # 入口发布通道三选一：relay 模式（GHA_RELAY_ENDPOINT，Host 起中继，Runner 不起隧道）；
+          # 旧路径走 Secret 注入的私有 Registry；默认路径走 GitHub 原生 Check Run（只需平台
+          # 自带的 GITHUB_TOKEN + 任务包里的 Host 公钥，无仓库 Secret）。
+          # relay 模式同样要发布：relay_endpoint/relay_token 经 Check Run 密文交给 Host。
+          # 键是否齐全由下面的预检逐项 fail-closed，这里只兜“都没配”的提示。
           gh_pubkey="${GHA_STATE_PUBLIC_KEY:-}"
           if [ -f "$GHA_TASK_DIR/_gha/state-recipient.json" ]; then
             gh_pubkey="$(sed -n 's/.*"public_key"[[:space:]]*:.*/present/p' "$GHA_TASK_DIR/_gha/state-recipient.json" | head -n 1)"
           fi
           if [ -z "${GHA_RENDEZVOUS_ENDPOINT:-}" ] && [ -z "${GHA_TUNNEL_HOSTNAME:-}" ] \
              && { [ -z "${GITHUB_ACTIONS:-}" ] || [ -z "${GITHUB_TOKEN:-}" ] || [ -z "$gh_pubkey" ]; }; then
-            echo "::error::未配置入口发布通道：Quick Tunnel 需要 GHA_TASK_SECRETS 中的 GHA_RENDEZVOUS_ENDPOINT，或 GitHub Check Run 通道（GITHUB_ACTIONS=true + GITHUB_TOKEN + 任务包 Host 公钥）。"
+            echo "::error::未配置入口发布通道：relay 模式需要 relay.endpoint（导出为 GHA_RELAY_ENDPOINT）或 GitHub Check Run 通道；Quick Tunnel 需要 GHA_TASK_SECRETS 中的 GHA_RENDEZVOUS_ENDPOINT，或 GitHub Check Run 通道（GITHUB_ACTIONS=true + GITHUB_TOKEN + 任务包 Host 公钥）。"
             exit 1
           fi
           bash "$GHA_TASK_DIR/_gha_runtime/interactive_runtime/setup/install-linux.sh"
