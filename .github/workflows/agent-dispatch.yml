@@ -240,6 +240,9 @@ jobs:
           # relay_token 由 Host 预先生成（Host 先按它起好 RelayServer 才敢暴露 endpoint），
           # 随 interactive_config 下发；为空时 Supervisor 自行生成（旧编排兼容）。
           export GHA_RELAY_TOKEN="$($PYCFG -c 'import json,os; cfg=json.loads(os.environ.get("IN_INTERACTIVE_CONFIG") or "{}"); print((cfg.get("relay") or {}).get("token", ""))' 2>/dev/null || true)"
+          # 2.0 密文握手开关：relay.mode=host。endpoint **不随 input 下发**（runner 会把
+          # step env 原样打进公开 run 日志），由 Host 用 Runner 临时公钥密封成 Check Run 回传。
+          export GHA_RELAY_MODE="$($PYCFG -c 'import json,os; cfg=json.loads(os.environ.get("IN_INTERACTIVE_CONFIG") or "{}"); print((cfg.get("relay") or {}).get("mode", ""))' 2>/dev/null || true)"
           if [ -f "$GHA_TASK_DIR/_gha/credinject.py" ]; then
             "$PYCFG" "$GHA_TASK_DIR/_gha/credinject.py" --mask-only
             # 预检（verify.sh）直接读 env 判断凭证是否“已注入”，而注入发生在 Run task
@@ -266,7 +269,7 @@ jobs:
           fi
           if [ -z "${GHA_RENDEZVOUS_ENDPOINT:-}" ] && [ -z "${GHA_TUNNEL_HOSTNAME:-}" ] \
              && { [ -z "${GITHUB_ACTIONS:-}" ] || [ -z "${GITHUB_TOKEN:-}" ] || [ -z "$gh_pubkey" ]; }; then
-            echo "::error::未配置入口发布通道：relay 模式需要 relay.endpoint（导出为 GHA_RELAY_ENDPOINT）或 GitHub Check Run 通道；Quick Tunnel 需要 GHA_TASK_SECRETS 中的 GHA_RENDEZVOUS_ENDPOINT，或 GitHub Check Run 通道（GITHUB_ACTIONS=true + GITHUB_TOKEN + 任务包 Host 公钥）。"
+            echo "::error::未配置入口发布通道：relay 模式需要 relay.mode=host（导出为 GHA_RELAY_MODE，endpoint 经 Check Run 密文回传）或旧编排的 relay.endpoint，或 GitHub Check Run 通道；Quick Tunnel 需要 GHA_TASK_SECRETS 中的 GHA_RENDEZVOUS_ENDPOINT，或 GitHub Check Run 通道（GITHUB_ACTIONS=true + GITHUB_TOKEN + 任务包 Host 公钥）。"
             exit 1
           fi
           bash "$GHA_TASK_DIR/_gha_runtime/interactive_runtime/setup/install-linux.sh"
@@ -284,16 +287,21 @@ jobs:
           # install-linux.sh 把 GHA_NOVNC_DIR / GHA_INTERACTIVE_VENV 写入 GITHUB_ENV；
           # step env: 少给一个键会让整个追加文件被拒（job log 只有一句 warning），
           # 后面的 Interactive 开关也就丢了。这里按脚本实际导出项把键补成全量。
-          # relay 模式必须把 endpoint/token 写进 GITHUB_ENV：步骤 env 不跨步骤，
-          # Run task 步骤看不到 GHA_RELAY_ENDPOINT 时 Supervisor 会退回 Quick Tunnel，
+          # relay 模式必须把开关写进 GITHUB_ENV：步骤 env 不跨步骤，Run task 步骤看不到
+          # GHA_RELAY_ENDPOINT / GHA_RELAY_MODE 时 Supervisor 会退回 Quick Tunnel，
           # 而 runner 连不上 argo 边缘，必然失败（run 48238117604 实测）。
-          # token 先注册掩码，避免后续步骤日志回显。
+          # 2.0：endpoint **不再随 interactive_config 下发**（runner 会把 step env 原样打进
+          # 公开 run 日志），只下发 relay.mode=host；endpoint 由 Host 用 Runner 临时公钥密封
+          # 后写成 Check Run 回传。旧编排的 endpoint/token 仍兼容，token 先注册掩码。
           if [ -n "${GHA_RELAY_ENDPOINT:-}" ]; then
             echo "GHA_RELAY_ENDPOINT=$GHA_RELAY_ENDPOINT" >> "$GITHUB_ENV"
             if [ -n "${GHA_RELAY_TOKEN:-}" ]; then
               echo "::add-mask::$GHA_RELAY_TOKEN"
               echo "GHA_RELAY_TOKEN=$GHA_RELAY_TOKEN" >> "$GITHUB_ENV"
             fi
+          fi
+          if [ -n "${GHA_RELAY_MODE:-}" ]; then
+            echo "GHA_RELAY_MODE=$GHA_RELAY_MODE" >> "$GITHUB_ENV"
           fi
           {
             echo "GHA_NOVNC_DIR=$(npm root -g)/@novnc/novnc"
