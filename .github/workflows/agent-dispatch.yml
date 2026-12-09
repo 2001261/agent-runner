@@ -284,6 +284,17 @@ jobs:
           # install-linux.sh 把 GHA_NOVNC_DIR / GHA_INTERACTIVE_VENV 写入 GITHUB_ENV；
           # step env: 少给一个键会让整个追加文件被拒（job log 只有一句 warning），
           # 后面的 Interactive 开关也就丢了。这里按脚本实际导出项把键补成全量。
+          # relay 模式必须把 endpoint/token 写进 GITHUB_ENV：步骤 env 不跨步骤，
+          # Run task 步骤看不到 GHA_RELAY_ENDPOINT 时 Supervisor 会退回 Quick Tunnel，
+          # 而 runner 连不上 argo 边缘，必然失败（run 48238117604 实测）。
+          # token 先注册掩码，避免后续步骤日志回显。
+          if [ -n "${GHA_RELAY_ENDPOINT:-}" ]; then
+            echo "GHA_RELAY_ENDPOINT=$GHA_RELAY_ENDPOINT" >> "$GITHUB_ENV"
+            if [ -n "${GHA_RELAY_TOKEN:-}" ]; then
+              echo "::add-mask::$GHA_RELAY_TOKEN"
+              echo "GHA_RELAY_TOKEN=$GHA_RELAY_TOKEN" >> "$GITHUB_ENV"
+            fi
+          fi
           {
             echo "GHA_NOVNC_DIR=$(npm root -g)/@novnc/novnc"
             echo "GHA_INTERACTIVE_VENV=$RUNNER_TEMP/gha-interactive-venv"
